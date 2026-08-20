@@ -1,0 +1,72 @@
+name: Build KernelSU for dipper (PE11)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            git flex bison build-essential zip curl \
+            libssl-dev bc wget python3 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi
+
+      - name: Clone Kernel Source
+        run: |
+          git clone https://github.com/LineageOS/android_kernel_xiaomi_sdm845 -b lineage-18.1 kernel --depth=1
+
+      - name: Integrate KernelSU
+        working-directory: kernel
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -
+
+      - name: Build Kernel
+        working-directory: kernel
+        run: |
+          export ARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make O=out dipper_defconfig
+          scripts/config --file out/.config --enable CONFIG_KSU || true
+          scripts/config --file out/.config --disable CONFIG_COMPAT_VDSO || true
+          make O=out olddefconfig
+
+          # Matikan treat warning as error
+          make O=out -j$(nproc) KCFLAGS="-Wno-error"
+
+      -       - name: Prepare AnyKernel3
+        run: |
+          git clone https://github.com/osm0sis/AnyKernel3
+          cd AnyKernel3
+          rm -rf Image.gz-dtb zImage Image.gz Image *placeholder 2>/dev/null || true
+          cp ../kernel/out/arch/arm64/boot/Image.gz-dtb .
+
+          # Set device name
+          sed -i 's/device.name1=.*/device.name1=dipper/' anykernel.sh
+          sed -i 's/device.name2=.*/device.name2=Mi 8/' anykernel.sh
+          sed -i 's/device.name3=.*/device.name3=/' anykernel.sh
+          sed -i 's/device.name4=.*/device.name4=/' anykernel.sh
+
+          # Perbaiki path boot partition untuk SDM845
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' anykernel.sh
+          sed -i 's|block=/dev/block/bootdevice/by-name/boot;|block=auto;|' anykernel.sh
+
+          # Pastikan is_slot_device = 1 (A/B)
+          sed -i 's/is_slot_device=0/is_slot_device=1/' anykernel.sh || true
+
+          zip -r9 KernelSU-dipper-PE11-${{ github.run_number }}.zip * -x .git README.md *placeholder LICENSE
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-dipper-PE11
+          path: AnyKernel3/*.zip
